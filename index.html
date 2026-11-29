@@ -245,7 +245,7 @@
         <span class="intro-num" style="background:#3b82f6;">3</span>
         <div class="intro-task-body">
           <p class="intro-task-title">任務三：競猜姊妹嘅相片・彼此相愛 <span class="reward">單張最高 +HK$10</span></p>
-          <p class="intro-task-desc">去動態牆睇其他姊妹嘅相，估佢哋影相嘅時段、地點同事情：估中<strong>時段 +HK$2</strong>、<strong>地點 +HK$3</strong>、<strong>事情 +HK$5</strong>，一張相最高賺 <strong>HK$10</strong>。地點同事情要由出相嘅姊妹親自批改確認先會計分。競猜嘅意義唔只在於估中，而係用心了解姊妹嘅生活——留意佢哋去過邊、做緊咩，為佢哋嘅需要代禱，實踐主耶穌「彼此相愛」嘅命令。</p>
+          <p class="intro-task-desc">去動態牆睇其他姊妹嘅相，估佢哋影相嘅時段、地點同事情：估中<strong>時段 +HK$2</strong>、<strong>地點 +HK$3</strong>、<strong>事情 +HK$5</strong>，一張相最高賺 <strong>HK$10</strong>。<strong>每人對每張相只可以競猜一次</strong>，提交後鎖定、不可更改。每日可以競猜多張相，但<strong>每日獎金只會計當天猜中而獎金最高嘅三張相</strong>，其餘猜中嘅相唔會另計獎金。地點同事情要由出相嘅姊妹親自批改確認先會計分；批改完成後，系統會自動重新揀選當日最高獎金嘅三張計算。競猜嘅意義唔只在於估中，而係用心了解姊妹嘅生活——留意佢哋去過邊、做緊咩，為佢哋嘅需要代禱，實踐主耶穌「彼此相愛」嘅命令。</p>
           <p class="intro-task-verse">「我賜給你們一條新命令，乃是叫你們彼此相愛；我怎樣愛你們，你們也要怎樣相愛。」— 約翰福音 13:34｜「兩個人總比一個人好。」— 傳道書 4:9</p>
         </div>
       </div>
@@ -744,16 +744,57 @@ function getPoolStats(){
     stepPaid += state.users[p].dailyStepLogs.filter(function(x){ return x.steps >= POOL.stepGoal; }).length * POOL.stepDailyReward;
   });
   var guessPaid = 0;
-  state.guesses.forEach(function(g){
-    if (g.timeCorrect) guessPaid += 2;
-    if (g.placeCorrect === true) guessPaid += 3;
-    if (g.activityCorrect === true) guessPaid += 5;
-  });
+  PLAYERS.forEach(function(p){ guessPaid += totalGuessEarnings(p); });
   return { photoPaid:photoPaid, guessPaid:guessPaid, stepPaid:stepPaid, total:photoPaid+guessPaid+stepPaid };
 }
-function getRemainingQuota(guesser, target){
-  var used = state.guesses.filter(function(g){ return g.guesser === guesser && g.target === target; }).length;
-  return Math.max(0, 3 - used);
+/* ---------- 競猜新玩法（每張相每人一次＋每日只計最高三張） ----------
+   規則：每人對另一人上載嘅每一張相只可以競猜一次（以 photoId＋guesser 鎖定，
+   submitGuess 已有防重覆檢查）；唔再設「對每位姊妹 3 次」嘅總配額。
+   每日獎金：將競猜者當日全部競猜按得分（時段 $2＋地點 $3＋事情 $5）由高至低排，
+   只取最高嘅三張計獎金，其餘猜中亦不計。批改喺競猜之後先完成，得分會變，
+   所以獎金唔再逐項即時入帳，而係每次競猜／批改後重算「每日最高三張」總額，
+   以差額入帳（重算總額只會隨得分增加而上升，唔會扣返已派獎金）。 */
+function guessDateOf(g){
+  if (g && g.date) return g.date;
+  if (g && g.id && g.id.indexOf('g_') === 0){
+    var ts = parseInt(g.id.slice(2), 10);
+    if (ts && ts > 1000000000000){
+      var d = new Date(ts);
+      return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+    }
+  }
+  var p = state.photos.find(function(x){ return x.id === (g && g.photoId); });
+  return p ? p.date : todayStr();
+}
+function guessScore(g){
+  return (g.timeCorrect ? 2 : 0) + (g.placeCorrect === true ? 3 : 0) + (g.activityCorrect === true ? 5 : 0);
+}
+function dailyGuessSummary(guesser, dateStr){
+  var list = state.guesses.filter(function(g){ return g.guesser === guesser && guessDateOf(g) === dateStr; });
+  var scored = list.map(function(g){ return { id:g.id, score:guessScore(g) }; })
+    .sort(function(a,b){ return b.score - a.score; });
+  var top = scored.slice(0, 3);
+  var topIds = {};
+  var topSum = 0;
+  top.forEach(function(x){ topIds[x.id] = true; topSum += x.score; });
+  return { date:dateStr, count:list.length, topIds:topIds, topSum:topSum, scored:scored };
+}
+function totalGuessEarnings(guesser){
+  var dates = {};
+  state.guesses.forEach(function(g){ if (g.guesser === guesser) dates[guessDateOf(g)] = true; });
+  return Object.keys(dates).reduce(function(sum, d){ return sum + dailyGuessSummary(guesser, d).topSum; }, 0);
+}
+function applyGuessEarningsDelta(guesser, prevTotal){
+  var newTotal = totalGuessEarnings(guesser);
+  var delta = newTotal - prevTotal;
+  if (delta !== 0 && state.users[guesser]){
+    state.users[guesser].money = Math.max(0, (state.users[guesser].money || 0) + delta);
+  }
+  return delta;
+}
+function guessesTodayCount(guesser){
+  var t = todayStr();
+  return state.guesses.filter(function(g){ return g.guesser === guesser && guessDateOf(g) === t; }).length;
 }
 function photosToday(owner){
   var t = todayStr();
@@ -1020,8 +1061,7 @@ function submitGuess(photoId){
   var me = state.currentUser;
   var photo = state.photos.find(function(p){ return p.id === photoId; });
   if (!photo || photo.owner === me) return;
-  if (state.guesses.some(function(g){ return g.photoId === photoId && g.guesser === me; })){ showToast('你已經競猜過呢張相啦！'); return; }
-  if (getRemainingQuota(me, photo.owner) <= 0){ showToast('你對 ' + photo.owner + ' 嘅 3 次競猜配額已經用完！'); return; }
+  if (state.guesses.some(function(g){ return g.photoId === photoId && g.guesser === me; })){ showToast('你已經競猜過呢張相啦！每人對每張相只可以競猜一次。'); return; }
   var guessTime = document.getElementById('pv_g_time').value;
   var guessPlace = document.getElementById('pv_g_place').value.trim();
   var guessActivity = document.getElementById('pv_g_act').value.trim();
@@ -1029,27 +1069,29 @@ function submitGuess(photoId){
 
   var timeCorrect = (guessTime === photo.timeSlot);
   var placeAuto = (guessPlace.replace(/\s+/g,'') === photo.place.replace(/\s+/g,''));
-  var immediate = 0;
-  if (timeCorrect) immediate += 2;
-  if (placeAuto) immediate += 3;
-  state.users[me].money += immediate;
+  var prevEarnings = totalGuessEarnings(me);
   state.guesses.unshift({
-    id:'g_' + Date.now(), photoId:photoId, guesser:me, target:photo.owner,
+    id:'g_' + Date.now(), photoId:photoId, guesser:me, target:photo.owner, date:todayStr(),
     guessTime:guessTime, guessPlace:guessPlace, guessActivity:guessActivity,
     timeCorrect:timeCorrect, placeCorrect: placeAuto ? true : null, activityCorrect:null
   });
+  var delta = applyGuessEarningsDelta(me, prevEarnings);
   saveState(); renderAll(); openPhotoView(photoId);
-  triggerVerse('fellowship', '已鎖定競猜！時段' + (timeCorrect ? '估中 (+HK$2)' : '未中') + (placeAuto ? '、地點估中 (+HK$3)' : '') + '，待 ' + photo.owner + ' 批改其餘部分');
+  triggerVerse('fellowship', '已鎖定競猜！時段' + (timeCorrect ? '估中 (+HK$2)' : '未中') + (placeAuto ? '、地點估中 (+HK$3)' : '') + '，待 ' + photo.owner + ' 批改其餘部分。每日獎金只計當日最高嘅三張，呢張暫入帳 +HK$' + delta);
 }
 function judgeGuess(guessId, field, isCorrect){
   var g = state.guesses.find(function(x){ return x.id === guessId; });
   if (!g) return;
   var changed = false;
-  if (field === 'place' && g.placeCorrect === null){ g.placeCorrect = isCorrect; if (isCorrect) state.users[g.guesser].money += 3; changed = true; }
-  if (field === 'activity' && g.activityCorrect === null){ g.activityCorrect = isCorrect; if (isCorrect) state.users[g.guesser].money += 5; changed = true; }
+  var prevEarnings = totalGuessEarnings(g.guesser);
+  if (field === 'place' && g.placeCorrect === null){ g.placeCorrect = isCorrect; changed = true; }
+  if (field === 'activity' && g.activityCorrect === null){ g.activityCorrect = isCorrect; changed = true; }
   if (!changed) return;
+  var delta = applyGuessEarningsDelta(g.guesser, prevEarnings);
   saveState(); renderAll();
-  showToast(isCorrect ? '已批改：回答正確，已為 ' + g.guesser + ' 加分' : '已批改：回答錯誤，唔加分');
+  showToast(!isCorrect ? '已批改：回答錯誤，唔加分'
+    : delta > 0 ? '已批改：回答正確，已為 ' + g.guesser + ' 加 HK$' + delta + '（每日只計獎金最高嘅三張）'
+    : '已批改：回答正確，但呢張相未入競猜當日獎金最高嘅三張，獎金不另加');
   if (selectedPhotoId) openPhotoView(selectedPhotoId);
 }
 </script>
@@ -1092,8 +1134,8 @@ function renderTasks(){
   var todayStepLog = u.dailyStepLogs.find(function(x){ return x.date === today; });
   var countToday = photosToday(me);
   var photoDone = countToday >= POOL.dailyPhotoGoal;
-  var totalRemain = PLAYERS.filter(function(p){ return p !== me; })
-    .reduce(function(sum, o){ return sum + getRemainingQuota(me, o); }, 0);
+  var todayGuessCount = guessesTodayCount(me);
+  var todayGuessEarned = dailyGuessSummary(me, today).topSum;
   var slots = '';
   for (var i = 0; i < POOL.dailyPhotoGoal; i++){
     slots += '<span class="' + (i < countToday ? 'filled' : '') + '"></span>';
@@ -1107,7 +1149,7 @@ function renderTasks(){
   +   '<div class="today-strip">'
   +     '<div class="today-box"><div class="t-label">任務一・步數</div><div class="t-value">' + (stepDone ? '已完成' : '未完成') + '</div></div>'
   +     '<div class="today-box"><div class="t-label">任務二・相片</div><div class="t-value">' + countToday + ' / ' + POOL.dailyPhotoGoal + ' 張</div></div>'
-  +     '<div class="today-box"><div class="t-label">任務三・競猜</div><div class="t-value">剩 ' + totalRemain + ' 次</div></div>'
+  +     '<div class="today-box"><div class="t-label">任務三・競猜</div><div class="t-value">今日已猜 ' + todayGuessCount + ' 張</div></div>'
   +   '</div>'
   + '</div>'
 
@@ -1147,12 +1189,13 @@ function renderTasks(){
   + '<div class="card">'
   +   '<div class="card-title"><span style="display:flex;align-items:center;gap:8px;"><span class="task-num" style="background:#3b82f6;">3</span>任務三：競猜別人嘅相片</span>'
   +   '<span class="badge-pill">最高每張 +HK$10</span></div>'
-  +   '<p class="hint" style="margin-top:0;">同心競猜・彼此相愛：去動態牆睇其他姊妹嘅相，估佢哋影相嘅<strong>時段、地點、事情</strong>。你而家仲剩 <strong>' + totalRemain + ' 次</strong>競猜。用心了解姊妹嘅生活，記得為佢哋祈禱守望——呢份關心，係主最喜悅嘅事。</p>'
+  +   '<p class="hint" style="margin-top:0;">同心競猜・彼此相愛：去動態牆睇其他姊妹嘅相，估佢哋影相嘅<strong>時段、地點、事情</strong>。<strong>每人對每張相只可以競猜一次</strong>；每日可以猜多張，但<strong>每日獎金只計當天猜中而獎金最高嘅三張相</strong>。你今日已猜 <strong>' + todayGuessCount + ' 張</strong>，暫計入獎金 <strong>HK$' + todayGuessEarned + '</strong>（最高三張）。用心了解姊妹嘅生活，記得為佢哋祈禱守望——呢份關心，係主最喜悅嘅事。</p>'
   +   '<p class="task-verse">「你們要彼此相愛，像我愛你們一樣；這就是我的命令。」— 約翰福音 15:12</p>'
   +   '<div class="quota-grid" style="margin-bottom:10px;">'
   +   PLAYERS.filter(function(p){ return p !== me; }).map(function(o){
-        var rem = getRemainingQuota(me, o);
-        return '<div class="quota-box"><div class="quota-name"><span style="color:' + userColorHex(o) + ';">●</span> ' + o + '</div><div class="quota-num" style="color:' + (rem === 0 ? 'var(--bad)' : 'inherit') + ';">' + rem + '/3 張</div></div>';
+        var guessedCount = state.guesses.filter(function(g){ return g.guesser === me && g.target === o; }).length;
+        var photoCountOwner = state.photos.filter(function(ph){ return ph.owner === o; }).length;
+        return '<div class="quota-box"><div class="quota-name"><span style="color:' + userColorHex(o) + ';">●</span> ' + o + '</div><div class="quota-num">' + guessedCount + ' 張已猜' + (photoCountOwner ? '／共 ' + photoCountOwner + ' 張相' : '') + '</div></div>';
       }).join('')
   +   '</div>'
   +   '<button class="btn" style="background:#3b82f6;" onclick="goGuess()">去動態牆開始競猜</button>'
@@ -1229,7 +1272,6 @@ function openPhotoView(photoId){
   var cDef = COLOR_DEFS[photo.color] || COLOR_DEFS.blue;
   var isMine = photo.owner === me;
   var myGuess = state.guesses.find(function(g){ return g.photoId === photo.id && g.guesser === me; });
-  var rem = getRemainingQuota(me, photo.owner);
 
   var body = '';
   if (isMine){
@@ -1244,30 +1286,30 @@ function openPhotoView(photoId){
           + '地點答案：<strong>' + esc(g.guessPlace) + '</strong>（正確答案：' + esc(photo.place) + '）<br>'
           + (g.placeCorrect === null
               ? '<button class="btn btn-good" style="margin:4px 0;" onclick="judgeGuess(\'' + g.id + '\',\'place\',true)">地點：回答正確 (+$3)</button><button class="btn" style="background:#ef4444;margin:4px 0;" onclick="judgeGuess(\'' + g.id + '\',\'place\',false)">地點：回答錯誤</button><br>'
-              : '地點批改：' + (g.placeCorrect ? '回答正確，已加 +$3' : '回答錯誤') + '<br>')
+              : '地點批改：' + (g.placeCorrect ? '回答正確（+$3，是否計獎視乎競猜當日最高三張）' : '回答錯誤') + '<br>')
           + '事情答案：<strong>' + esc(g.guessActivity) + '</strong>（正確答案：' + esc(photo.activity) + '）<br>'
           + (g.activityCorrect === null
               ? '<button class="btn btn-good" style="margin:4px 0;" onclick="judgeGuess(\'' + g.id + '\',\'activity\',true)">事情：回答正確 (+$5)</button><button class="btn" style="background:#ef4444;margin:4px 0;" onclick="judgeGuess(\'' + g.id + '\',\'activity\',false)">事情：回答錯誤</button>'
-              : '事情批改：' + (g.activityCorrect ? '回答正確，已加 +$5' : '回答錯誤'))
+              : '事情批改：' + (g.activityCorrect ? '回答正確（+$5，是否計獎視乎競猜當日最高三張）' : '回答錯誤'))
           + '</div>';
       }).join('');
     }
   } else if (myGuess){
-    var earned = (myGuess.timeCorrect ? 2 : 0) + (myGuess.placeCorrect === true ? 3 : 0) + (myGuess.activityCorrect === true ? 5 : 0);
+    var earned = guessScore(myGuess);
+    var counted = !!dailyGuessSummary(me, guessDateOf(myGuess)).topIds[myGuess.id];
     var pending = (myGuess.placeCorrect === null || myGuess.activityCorrect === null);
-    body = '<div class="pv-box"><strong style="color:#34d399;">已鎖定競猜</strong>（' + (pending ? '等待 ' + photo.owner + ' 批改中' : '已結算 +HK$' + earned) + '）<br>'
+    body = '<div class="pv-box"><strong style="color:#34d399;">已鎖定競猜</strong>（' + (pending ? '等待 ' + photo.owner + ' 批改中' : '已結算') + '）<br>'
+      + '呢張相得分：HK$' + earned + '｜' + (counted ? '已計入競猜當日獎金最高嘅三張' : '未入競猜當日獎金最高嘅三張，暫不計獎金') + '<br>'
       + '時段：' + esc(myGuess.guessTime) + '（' + (myGuess.timeCorrect ? '估中 +$2' : '估錯') + '）<br>'
       + '地點：' + esc(myGuess.guessPlace) + '（' + (myGuess.placeCorrect === null ? '待批改' : myGuess.placeCorrect ? '估中 +$3' : '估錯') + '）<br>'
       + '事情：' + esc(myGuess.guessActivity) + '（' + (myGuess.activityCorrect === null ? '待批改' : myGuess.activityCorrect ? '估中 +$5' : '估錯') + '）</div>';
-  } else if (rem <= 0){
-    body = '<div class="pv-box" style="color:#fca5a5;font-weight:700;">你對 ' + photo.owner + ' 嘅 3 次競猜配額已滿。</div>';
   } else {
-    body = '<div class="pv-box"><div style="font-weight:800;margin-bottom:8px;">推測 ' + photo.owner + ' 呢張相嘅隱藏真相（提交後鎖定，不可更改）：</div>'
-      + '<div style="font-size:12px;color:#a6aab4;margin-bottom:8px;">✝️ 競猜小提醒：用心留意姊妹嘅生活細節，就係學習彼此相愛、互相守望；估完不妨為 ' + photo.owner + ' 祈禱，送上祝福。</div>'
+    body = '<div class="pv-box"><div style="font-weight:800;margin-bottom:8px;">推測 ' + photo.owner + ' 呢張相嘅隱藏真相（每人每張相只可競猜一次，提交後鎖定，不可更改）：</div>'
+      + '<div style="font-size:12px;color:#a6aab4;margin-bottom:8px;">✝️ 競猜小提醒：每日獎金只計當天猜中而獎金最高嘅三張相。用心留意姊妹嘅生活細節，就係學習彼此相愛、互相守望；估完不妨為 ' + photo.owner + ' 祈禱，送上祝福。</div>'
       + '<select id="pv_g_time">' + TIME_SLOTS.map(function(s){ return '<option value="' + s + '">' + s + '</option>'; }).join('') + '</select>'
       + '<input type="text" id="pv_g_place" placeholder="推測地點（純地名，如：旺角、學校）" />'
       + '<input type="text" id="pv_g_act" maxlength="10" placeholder="推測事情（10 字以內）" />'
-      + '<button class="btn" onclick="submitGuess(\'' + photo.id + '\')">鎖定並提交競猜（剩 ' + rem + ' 次）</button></div>';
+      + '<button class="btn" onclick="submitGuess(\'' + photo.id + '\')">鎖定並提交競猜（每張相只可猜一次）</button></div>';
   }
 
   var deleteHtml = '';
@@ -1345,7 +1387,7 @@ function renderProfile(){
   var judgeHtml = incoming.length === 0
     ? '<p class="hint" style="margin:0;">目前未有姊妹競猜你嘅相片。有人競猜後，佢哋嘅答案會出現喺度，等你以愛心同誠實批改——批改都係彼此相愛、互相造就嘅機會。</p>'
     : (pendingCount > 0
-        ? '<p class="hint" style="margin:0 0 4px;">有 <strong>' + pendingCount + ' 份</strong>答案等緊你批改：㩒「回答正確」先會為對方加分。</p>'
+        ? '<p class="hint" style="margin:0 0 4px;">有 <strong>' + pendingCount + ' 份</strong>答案等緊你批改：㩒「回答正確」會更新對方嗰張相嘅得分；每日獎金只計競猜當日得分最高嘅三張相，系統會自動重算入帳。</p>'
         : '<p class="hint" style="margin:0 0 4px;">全部答案已經批改晒。</p>')
       + sortedIncoming.map(function(g){
         var p = state.photos.find(function(x){ return x.id === g.photoId; });
@@ -1355,11 +1397,11 @@ function renderProfile(){
           + '地點答案：<strong>' + esc(g.guessPlace) + '</strong> → '
           + (g.placeCorrect === null
               ? '<button style="background:#10b981;" onclick="judgeGuess(\'' + g.id + '\',\'place\',true)">回答正確 (+$3)</button> <button style="background:#ef4444;" onclick="judgeGuess(\'' + g.id + '\',\'place\',false)">回答錯誤</button>'
-              : (g.placeCorrect ? '已批改：回答正確 (+$3)' : '已批改：回答錯誤')) + '<br>'
+              : (g.placeCorrect ? '已批改：回答正確 (+$3，是否計獎視乎競猜當日最高三張)' : '已批改：回答錯誤')) + '<br>'
           + '事情答案：<strong>' + esc(g.guessActivity) + '</strong> → '
           + (g.activityCorrect === null
               ? '<button style="background:#10b981;" onclick="judgeGuess(\'' + g.id + '\',\'activity\',true)">回答正確 (+$5)</button> <button style="background:#ef4444;" onclick="judgeGuess(\'' + g.id + '\',\'activity\',false)">回答錯誤</button>'
-              : (g.activityCorrect ? '已批改：回答正確 (+$5)' : '已批改：回答錯誤')) + '</div></div>';
+              : (g.activityCorrect ? '已批改：回答正確 (+$5，是否計獎視乎競猜當日最高三張)' : '已批改：回答錯誤')) + '</div></div>';
       }).join('');
 
   return ''
