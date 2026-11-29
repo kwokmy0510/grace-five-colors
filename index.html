@@ -562,12 +562,29 @@ function scheduleSyncPush(){
   if (syncPushTimer) clearTimeout(syncPushTimer);
   syncPushTimer = setTimeout(function(){ syncPush(); }, 1200);
 }
+/* 同步完成唔可以沖走填緊嘅表格：任務中心表單只要已揀相片或已輸入文字，
+   自動同步嗰陣只更新頂欄，唔重繪主畫面。否則用戶喺相簿揀完相返嚟
+   （正正會觸發 visibilitychange 同步），已揀嘅相片檔會被重繪洗走，
+   交表嗰陣變咗得返文字標籤、冇圖像——即 2026-11-29 用戶報告嘅問題。 */
+function formHasUserInput(){
+  var fileInput = document.getElementById('photoFile');
+  if (fileInput && fileInput.files && fileInput.files.length > 0) return true;
+  var ids = ['photoClue','photoPlace','photoActivity','stepCount'];
+  for (var i = 0; i < ids.length; i++){
+    var el = document.getElementById(ids[i]);
+    if (el && el.value && String(el.value).trim()) return true;
+  }
+  return false;
+}
 function adoptMerged(merged){
   var me = state.currentUser, tab = state.activeTab, wall = state.wallOwner;
   state = merged;
   state.currentUser = me; state.activeTab = tab; state.wallOwner = wall;
   persistLocal();
-  if (state.currentUser) renderAll();
+  if (state.currentUser){
+    if (formHasUserInput()) renderHeader();
+    else renderAll();
+  }
 }
 function syncPush(){
   var cfg = gasConfig();
@@ -771,6 +788,7 @@ function handleUploadPhoto(e){
   if (activity.length > 10){ showToast('「事情」必須喺 10 個字以內！'); return; }
 
   function finalizePhoto(imgDataUrl){
+    u = state.users[me] || u; /* 非同步解碼期間狀態可能被同步更新過，重新指向最新嗰份 */
     var today = todayStr();
     u.photoCount += 1;
     state.photos.unshift({
@@ -798,23 +816,62 @@ function handleUploadPhoto(e){
   }
 
   if (fileInput.files && fileInput.files[0]){
-    var reader = new FileReader();
-    reader.onload = function(ev){
-      var img = new Image();
-      img.onload = function(){
-        var canvas = document.createElement('canvas');
-        var scale = Math.min(1, 720 / img.width);
-        canvas.width = img.width * scale; canvas.height = img.height * scale;
-        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-        finalizePhoto(canvas.toDataURL('image/jpeg', 0.72));
+    compressPhotoFile(fileInput.files[0], function(imgDataUrl){
+      if (imgDataUrl){ finalizePhoto(imgDataUrl); return; }
+      /* 壓縮失敗（例如格式特殊）：退而求其次存原檔 data URL，畀 <img> 原生顯示；
+         原檔太大就唔好靜靜雞存一張冇圖像嘅記錄，改為提示用戶換相。 */
+      var reader = new FileReader();
+      reader.onload = function(ev){
+        var raw = ev.target.result || '';
+        if (raw && raw.length <= 3500000) finalizePhoto(raw);
+        else showToast('呢張相讀取唔到／檔案太大，請截圖或揀另一張相再上載。');
       };
-      img.onerror = function(){ finalizePhoto(''); };
-      img.src = ev.target.result;
-    };
-    reader.readAsDataURL(fileInput.files[0]);
+      reader.onerror = function(){ showToast('呢張相讀取唔到，請揀另一張相再試。'); };
+      reader.readAsDataURL(fileInput.files[0]);
+    });
   } else {
-    finalizePhoto('');
+    /* 冇揀相就唔好當上載成功：以前會靜靜雞存一張得色塊、冇圖像嘅「相片」，
+       用戶開嚟睇先發現睇唔到（2026-11-29 報告）。 */
+    showToast('請先揀選或影一張相片，先可以上載！');
   }
+}
+
+/* 將揀選嘅相片檔壓縮成 JPEG data URL（最闊 720px）。
+   用 blob/object URL 餵畀 Image 解碼，唔好用 data URL 做中轉：
+   iPhone 原圖動輒幾 MB，base64 data URL 太長嗰陣手機瀏覽器解碼容易失敗，
+   舊做法一失敗就靜靜雞存咗一張冇圖像嘅記錄。Image 失敗再試 createImageBitmap。 */
+function compressPhotoFile(file, done){
+  var objectUrl = null;
+  function release(){
+    if (objectUrl){ try{ URL.revokeObjectURL(objectUrl); }catch(e){} objectUrl = null; }
+  }
+  function drawAndEncode(source, w, h){
+    var out = '';
+    try{
+      var scale = Math.min(1, 720 / (w || 720));
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round((w || 720) * scale));
+      canvas.height = Math.max(1, Math.round((h || 720) * scale));
+      canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+      out = canvas.toDataURL('image/jpeg', 0.72) || '';
+    }catch(e){ out = ''; }
+    release();
+    done(out);
+  }
+  function tryBitmap(){
+    if (!window.createImageBitmap){ done(''); return; }
+    createImageBitmap(file).then(function(bmp){
+      drawAndEncode(bmp, bmp.width, bmp.height);
+      if (bmp.close) bmp.close();
+    }).catch(function(){ done(''); });
+  }
+  var img = new Image();
+  img.onload = function(){ drawAndEncode(img, img.width || img.naturalWidth, img.height || img.naturalHeight); };
+  img.onerror = function(){ release(); tryBitmap(); };
+  try{
+    objectUrl = URL.createObjectURL(file);
+    img.src = objectUrl;
+  }catch(e){ tryBitmap(); }
 }
 
 /* ---------- 任務三：競猜 ---------- */
