@@ -455,9 +455,51 @@ function loadState(){
   }catch(e){}
   return createInitialState();
 }
+var lastPersistOk = true;
+var quotaRecoveryBusy = false;
+function stateJsonSize(){
+  try{ return JSON.stringify(state).length; }catch(e){ return 0; }
+}
+function fmtMB(chars){
+  return (chars / 1048576).toFixed(1) + ' MB';
+}
 function persistLocal(){
-  try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
-  catch(e){ showToast('儲存空間已滿，建議上傳較細嘅相片。'); }
+  try{
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    lastPersistOk = true;
+    return true;
+  }catch(e){
+    lastPersistOk = false;
+    /* 空間已滿唔再只係彈句提示就算：爆 quota 嘅主因係舊相用舊制式（720px）儲存，
+       體積大好多。即刻自動將所有過大嘅舊相重新壓細（相片記錄、日期、保密標籤、
+       競猜同獎金全部保留），再重試儲存，唔使等用戶自己搵辦法。 */
+    if (!quotaRecoveryBusy){
+      quotaRecoveryBusy = true;
+      showToast('儲存空間已滿：正自動壓縮舊相片釋放空間，完成後會自動再儲存…');
+      shrinkStoredPhotos(function(changed){
+        quotaRecoveryBusy = false;
+        if (changed) state.updatedAt = Date.now();
+        if (persistLocalAfterShrink() && changed){
+          showToast('已壓縮舊相片並成功儲存，空間已釋放。');
+          scheduleSyncPush();
+        }
+      });
+    } else {
+      showToast('儲存空間已滿：正壓縮舊相片中，請稍等再試；亦可喺動態牆刪除唔再需要嘅舊相。');
+    }
+    return false;
+  }
+}
+function persistLocalAfterShrink(){
+  try{
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    lastPersistOk = true;
+    return true;
+  }catch(e){
+    lastPersistOk = false;
+    showToast('空間仍然不足：請喺動態牆刪除唔再需要嘅舊相片釋放空間，再重新上載。');
+    return false;
+  }
 }
 function saveState(){
   state.updatedAt = Date.now();
@@ -840,11 +882,13 @@ function handleUploadPhoto(e){
     compressPhotoFile(fileInput.files[0], function(imgDataUrl){
       if (imgDataUrl){ finalizePhoto(imgDataUrl); return; }
       /* 壓縮失敗（例如格式特殊）：退而求其次存原檔 data URL，畀 <img> 原生顯示；
-         原檔太大就唔好靜靜雞存一張冇圖像嘅記錄，改為提示用戶換相。 */
+         但原檔上限要收得好緊——舊上限 350 萬字元，一張未壓縮原圖就足以塞爆
+         成個 localStorage（正正係「空間已滿」嘅其一成因）。過大就唔好靜靜雞
+         存一張冇圖像嘅記錄，改為提示用戶換相。 */
       var reader = new FileReader();
       reader.onload = function(ev){
         var raw = ev.target.result || '';
-        if (raw && raw.length <= 3500000) finalizePhoto(raw);
+        if (raw && raw.length <= 100000) finalizePhoto(raw);
         else showToast('呢張相讀取唔到／檔案太大，請截圖或揀另一張相再上載。');
       };
       reader.onerror = function(){ showToast('呢張相讀取唔到，請揀另一張相再試。'); };
@@ -857,7 +901,90 @@ function handleUploadPhoto(e){
   }
 }
 
-/* 將揀選嘅相片檔壓縮成 JPEG data URL（最闊 720px）。
+/* ---------- 相片體積控制（2026-11-29「空間已滿」修正） ----------
+   背景：成個平台狀態（連全部相片嘅 base64）成份寫入 localStorage 再同步上 Drive，
+   而 localStorage 每個網站得約 5MB。舊制式最闊 720px、質素 0.72，而且只限闊度，
+   直相保留成 720×1280，一張相成 135–400KB；五個人每日共 30 張，經同步合併後
+   每部手機都存齊全部相，一兩日就爆 quota，寫唔入就彈「儲存空間已滿」，
+   啱上載嗰張仲會存唔低、重開就唔見。
+   新制式：以「長邊」為準由 512px 起自適應逐步縮細，直到 data URL 唔過
+   PHOTO_DATAURL_CAP 先收貨，一張相通常只係 15–45KB，容量等於多咗幾倍；
+   動態牆格仔約 150px、大圖最闊 460px，512px 長邊畫質完全足夠。 */
+var PHOTO_DATAURL_CAP = 48000;
+var PHOTO_ENCODE_STEPS = [
+  { dim:512, q:0.62 }, { dim:448, q:0.55 }, { dim:384, q:0.50 },
+  { dim:320, q:0.45 }, { dim:256, q:0.40 }
+];
+/* 將已解碼嘅圖像來源編碼成 JPEG data URL：逐級縮細，攞第一個唔過上限嘅結果；
+   全部過限就用最細嗰級，體積有底線，唔會再無限膨脹。 */
+function encodePhotoFromSource(source, w, h){
+  var width = w || 0, height = h || 0;
+  if (!width || !height) return '';
+  var longest = Math.max(width, height);
+  var best = '';
+  for (var i = 0; i < PHOTO_ENCODE_STEPS.length; i++){
+    var step = PHOTO_ENCODE_STEPS[i];
+    var scale = Math.min(1, step.dim / longest);
+    try{
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+      var out = canvas.toDataURL('image/jpeg', step.q) || '';
+      if (!out) continue;
+      best = out;
+      if (out.length <= PHOTO_DATAURL_CAP) return out;
+    }catch(e){ /* 繼續試下一級 */ }
+  }
+  return best;
+}
+/* 將已儲存但過大嘅舊相（舊制式）逐張重新壓細：只改圖像體積，
+   相片記錄、日期、保密標籤、競猜同獎金全部原封不動。
+   done(changed) 回報有冇相真係縮細咗；完成後由呼叫者負責再 persist。 */
+var shrinkPhotosBusy = false;
+function shrinkStoredPhotos(done){
+  if (shrinkPhotosBusy){ if (done) done(false); return; }
+  var targets = (state.photos || []).filter(function(p){
+    return p.img && p.img.indexOf('data:image') === 0 && p.img.length > PHOTO_DATAURL_CAP;
+  });
+  if (!targets.length){ if (done) done(false); return; }
+  shrinkPhotosBusy = true;
+  var changed = false, idx = 0;
+  function next(){
+    if (idx >= targets.length){
+      shrinkPhotosBusy = false;
+      if (done) done(changed);
+      return;
+    }
+    var photo = targets[idx++];
+    var img = new Image();
+    img.onload = function(){
+      var out = encodePhotoFromSource(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+      if (out && out.length < photo.img.length){ photo.img = out; changed = true; }
+      next();
+    };
+    img.onerror = function(){ next(); };
+    img.src = photo.img;
+  }
+  next();
+}
+function manualShrinkPhotos(){
+  var before = stateJsonSize();
+  showToast('正壓縮舊相片，請稍等…');
+  shrinkStoredPhotos(function(changed){
+    if (changed){
+      state.updatedAt = Date.now();
+      persistLocal();
+      scheduleSyncPush();
+      showToast('完成：舊相片已壓細，平台資料由約 ' + fmtMB(before) + ' 減至約 ' + fmtMB(stateJsonSize()) + '。');
+    } else {
+      showToast('所有相片已經係最細制式，冇需要再壓縮。');
+    }
+    if (state.currentUser) renderAll();
+  });
+}
+
+/* 將揀選嘅相片檔壓縮成細體積 JPEG data URL（制式見上面 PHOTO_ENCODE_STEPS）。
    用 blob/object URL 餵畀 Image 解碼，唔好用 data URL 做中轉：
    iPhone 原圖動輒幾 MB，base64 data URL 太長嗰陣手機瀏覽器解碼容易失敗，
    舊做法一失敗就靜靜雞存咗一張冇圖像嘅記錄。Image 失敗再試 createImageBitmap。 */
@@ -868,14 +995,7 @@ function compressPhotoFile(file, done){
   }
   function drawAndEncode(source, w, h){
     var out = '';
-    try{
-      var scale = Math.min(1, 720 / (w || 720));
-      var canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round((w || 720) * scale));
-      canvas.height = Math.max(1, Math.round((h || 720) * scale));
-      canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
-      out = canvas.toDataURL('image/jpeg', 0.72) || '';
-    }catch(e){ out = ''; }
+    try{ out = encodePhotoFromSource(source, w, h); }catch(e){ out = ''; }
     release();
     done(out);
   }
@@ -1273,6 +1393,8 @@ function renderProfile(){
   + '</div>'
   + '<div class="card"><div class="card-title"><span>Drive 同步設定</span><span class="badge-pill" id="gasCfgState">' + (gasConfig().url ? '已連接' : '未設定') + '</span></div>'
   +   '<p class="hint" style="margin-top:0;">同步連結已預先設定。密碼只需喺每部手機輸入一次，之後只存喺呢部手機，登入即自動同步；唔輸入密碼就只會用本機儲存，睇唔到其他人嘅相。</p>'
+  +   '<p class="hint" style="margin-top:0;">本機儲存用量：平台資料約 <strong>' + fmtMB(stateJsonSize()) + '</strong>（含 ' + state.photos.length + ' 張相片）。手機瀏覽器畀每個網站嘅儲存空間有限（約 5MB），舊制式相片會特別佔位；㩒下面個掣可將舊相片壓細釋放空間（相片、競猜同獎金紀錄唔受影響），亦可喺動態牆刪除唔再需要嘅相片。</p>'
+  +   '<button class="btn btn-outline" style="margin-bottom:10px;" onclick="manualShrinkPhotos()">壓縮舊相片・釋放儲存空間</button>'
   +   '<div class="field"><label>同步連結（Apps Script /exec 網址）</label><input type="url" id="gasUrl" placeholder="https://script.google.com/macros/s/…/exec" value="' + esc(gasConfig().url) + '" /></div>'
   +   '<div class="field"><label>同步密碼（每部手機只需輸入一次）</label><input type="password" id="gasToken" placeholder="輸入同步密碼" value="' + esc(gasConfig().token) + '" /></div>'
   +   '<button class="btn btn-outline" onclick="saveGasSettings()">儲存並即刻同步</button>'
@@ -1355,6 +1477,22 @@ if (state.currentUser && PLAYERS.indexOf(state.currentUser) >= 0){
   startAutoSync();
   syncPull(false); /* 一開連結就自動同步 */
 }
+/* 舊制式相片體積過大係「空間已滿」主因：開頁時若本機資料明顯偏大，
+   自動將過大嘅舊相壓細一次救急（只縮圖像，紀錄全保留），等用戶唔使手動處理。 */
+setTimeout(function(){
+  if (stateJsonSize() > 1200000){
+    shrinkStoredPhotos(function(changed){
+      if (!changed) return;
+      state.updatedAt = Date.now();
+      persistLocal();
+      scheduleSyncPush();
+      if (state.currentUser){
+        if (formHasUserInput()) renderHeader(); else renderAll();
+      }
+      showToast('已自動將舊相片壓細，釋放儲存空間。');
+    });
+  }
+}, 1500);
 </script>
 </body>
 </html>
