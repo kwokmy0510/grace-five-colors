@@ -323,8 +323,14 @@ var RESET_ID = 'grace_reset_2026-11-29_2';
    網頁係公開發佈嘅，寫死密碼等於任何人開源碼就攞到，可以直接讀寫
    五個人嘅全部資料。每部手機只需喺「個人主頁 → Drive 同步設定」
    輸入一次密碼，之後只存喺嗰部手機本機，自動同步。
-   後端協定（已實測）：讀取 = GET ?action=get&token=…；
+   後端協定：讀取 = GET ?action=get&token=…；
    儲存 = POST {token, action:'save', state}。
+   相片改存 Drive（後端 v2，assets/Code.gs.txt）：ping 會回報
+   photoStorage:'drive'；支援嗰陣新相以原圖經 POST action:'uploadPhoto'
+   直存 Drive 獨立檔案，狀態只記 driveId／driveUrl 連結；save 嗰陣後端
+   會將狀態入面未搬遷嘅舊相（img data URL）自動搬去 Drive 並回傳
+   已更新嘅 state；刪相用 POST action:'deletePhoto' 將檔案移入垃圾桶。
+   後端未升級之前，前端會自動行返本機壓縮後備流程，平台照常運作。
    基於安全，唔接受經連結參數傳入嘅網址；
    網址亦只接受 script.google.com 嘅 /exec 格式。 */
 var GAS_URL = 'https://script.google.com/macros/s/AKfycbwp1TMpa6KsFQ02607qEo7P0r3j2DEUc1rzuOXiVe1Wdr6OoB-zI4cHR4UYo4zhQ-4wow/exec';
@@ -348,6 +354,42 @@ function gasConfig(){
 function gasReady(){
   var c = gasConfig();
   return !!(c.url && c.token);
+}
+/* 後端係咪已升級到 v2（相片存 Drive 檔案）：ping 唔使密碼，舊版後端
+   唔會回 photoStorage 欄位，一律當未支援，行本機壓縮後備。
+   支援結果會 cache；未支援每 5 分鐘再檢查一次，方便用戶中途完成部署。 */
+var GAS_DRIVE_PHOTOS = null, GAS_DRIVE_CHECK_AT = 0;
+function gasDrivePhotosSupported(){
+  var now = Date.now();
+  if (GAS_DRIVE_PHOTOS === true) return Promise.resolve(true);
+  if (GAS_DRIVE_PHOTOS === false && now - GAS_DRIVE_CHECK_AT < 300000) return Promise.resolve(false);
+  var cfg = gasConfig();
+  if (!cfg.url){ GAS_DRIVE_PHOTOS = false; GAS_DRIVE_CHECK_AT = now; return Promise.resolve(false); }
+  return fetch(cfg.url + '?action=ping', { method:'GET' }).then(function(r){ return r.json(); }).then(function(res){
+    GAS_DRIVE_PHOTOS = !!(res && res.ok && res.photoStorage === 'drive');
+    GAS_DRIVE_CHECK_AT = Date.now();
+    return GAS_DRIVE_PHOTOS;
+  }).catch(function(){ return false; });
+}
+/* 相片原圖直存 Drive：成個檔案（base64）經 GAS uploadPhoto 接口存成
+   Drive 獨立檔案，回傳 {driveId, driveUrl}；任何失敗回 null，
+   由上載流程自動行後備，唔會唔見張相。 */
+function uploadPhotoToDrive(photoId, file){
+  return new Promise(function(resolve){
+    var reader = new FileReader();
+    reader.onload = function(ev){
+      var dataUrl = String((ev && ev.target && ev.target.result) || '');
+      var comma = dataUrl.indexOf(',');
+      if (comma < 0){ resolve(null); return; }
+      gasPost({ action:'uploadPhoto', photoId:photoId, owner:state.currentUser, date:todayStr(), name:file.name || '', mimeType:file.type || '', dataBase64:dataUrl.slice(comma + 1) })
+        .then(function(res){
+          resolve(res && res.ok && res.driveUrl ? { driveId:res.driveId || '', driveUrl:res.driveUrl } : null);
+        })
+        .catch(function(){ resolve(null); });
+    };
+    reader.onerror = function(){ resolve(null); };
+    try{ reader.readAsDataURL(file); }catch(e){ resolve(null); }
+  });
 }
 
 /* 全站名字一律大楷 */
@@ -433,6 +475,7 @@ function createInitialState(){
 var state = loadState();
 var selectedPhotoId = null;
 var pendingDeletePhotoId = null;
+var uploadBusy = false;
 
 function loadState(){
   try{
@@ -696,6 +739,11 @@ function syncPull(manual){
       setSyncStatus('ok');
       if (manual) showToast('已同步最新資料');
       if (needPush) syncPush();
+      else if (gasReady() && merged.photos.some(function(p){ return p.img && !p.driveUrl; })){
+        /* 後端已升級但仲有未搬去 Drive 嘅舊相：主動推一次，
+           後端會喺 save 時自動將舊相搬成 Drive 檔案再回傳連結。 */
+        gasDrivePhotosSupported().then(function(ok){ if (ok) syncPush(); });
+      }
       return true;
     }
     /* 雲端尚無資料：將本機資料首次上載 */
@@ -891,12 +939,25 @@ function handleUploadPhoto(e){
   if (!place || !activity){ showToast('請填寫保密地點及事情（10 字以內）！'); return; }
   if (activity.length > 10){ showToast('「事情」必須喺 10 個字以內！'); return; }
 
-  function finalizePhoto(imgDataUrl){
-    u = state.users[me] || u; /* 非同步解碼期間狀態可能被同步更新過，重新指向最新嗰份 */
+  var file = (fileInput.files && fileInput.files[0]) ? fileInput.files[0] : null;
+  if (!file){
+    /* 冇揀相就唔好當上載成功：以前會靜靜雞存一張得色塊、冇圖像嘅「相片」，
+       用戶開嚟睇先發現睇唔到（2026-11-29 報告）。 */
+    showToast('請先揀選或影一張相片，先可以上載！');
+    return;
+  }
+  if (uploadBusy){ showToast('上一張相片上載緊，請稍等…'); return; }
+
+  var newPhotoId = 'p_' + Date.now();
+  function finalizePhoto(media){
+    uploadBusy = false;
+    u = state.users[me] || u; /* 非同步上載期間狀態可能被同步更新過，重新指向最新嗰份 */
     var today = todayStr();
     u.photoCount += 1;
     state.photos.unshift({
-      id:'p_' + Date.now(), owner:me, color:u.color, img:imgDataUrl || '',
+      id:newPhotoId, owner:me, color:u.color,
+      img:(media && media.img) || '',
+      driveId:(media && media.driveId) || '', driveUrl:(media && media.driveUrl) || '',
       clue: clue || (COLOR_DEFS[u.color].name + '主題日常瞬間'),
       place:place, timeSlot:timeSlot, activity:activity, date:today
     });
@@ -915,34 +976,53 @@ function handleUploadPhoto(e){
     if (completedNow){
       triggerVerse('creation', '任務二完成！今日已上載 ' + countToday + ' 張相' + (earned > 0 ? '，賺取 +HK$' + earned : ''));
     } else {
-      showToast('相片已上載！今日進度 ' + countToday + ' / ' + POOL.dailyPhotoGoal + ' 張');
+      showToast(media && media.driveUrl
+        ? '相片已以原圖上載去 Drive！今日進度 ' + countToday + ' / ' + POOL.dailyPhotoGoal + ' 張'
+        : '相片已上載！今日進度 ' + countToday + ' / ' + POOL.dailyPhotoGoal + ' 張');
     }
   }
 
-  if (fileInput.files && fileInput.files[0]){
-    compressPhotoFile(fileInput.files[0], function(imgDataUrl){
-      if (imgDataUrl){ finalizePhoto(imgDataUrl); return; }
+  /* 後備流程：後端未升級做 Drive 相片、或者 Drive 上載失敗嗰陣，
+     沿用本機壓縮 data URL 存入狀態（舊行為），確保上載唔會唔見。 */
+  function finalizeCompressed(){
+    compressPhotoFile(file, function(imgDataUrl){
+      if (imgDataUrl){ finalizePhoto({ img:imgDataUrl }); return; }
       /* 壓縮失敗（例如格式特殊）：退而求其次存原檔 data URL，畀 <img> 原生顯示；
-         但原檔上限要收得好緊——舊上限 350 萬字元，一張未壓縮原圖就足以塞爆
-         成個 localStorage（正正係「空間已滿」嘅其一成因）。過大就唔好靜靜雞
-         存一張冇圖像嘅記錄，改為提示用戶換相。 */
+         但原檔上限要收得好緊——一張未壓縮原圖就足以塞爆成個 localStorage
+         （正正係「空間已滿」嘅其一成因）。過大就唔好靜靜雞存一張冇圖像
+         嘅記錄，改為提示用戶換相。 */
       var reader = new FileReader();
       reader.onload = function(ev){
         var raw = ev.target.result || '';
-        if (raw && raw.length <= 100000) finalizePhoto(raw);
-        else showToast('呢張相讀取唔到／檔案太大，請截圖或揀另一張相再上載。');
+        if (raw && raw.length <= 100000) finalizePhoto({ img:raw });
+        else { uploadBusy = false; showToast('呢張相讀取唔到／檔案太大，請截圖或揀另一張相再上載。'); }
       };
-      reader.onerror = function(){ showToast('呢張相讀取唔到，請揀另一張相再試。'); };
-      reader.readAsDataURL(fileInput.files[0]);
+      reader.onerror = function(){ uploadBusy = false; showToast('呢張相讀取唔到，請揀另一張相再試。'); };
+      reader.readAsDataURL(file);
     });
-  } else {
-    /* 冇揀相就唔好當上載成功：以前會靜靜雞存一張得色塊、冇圖像嘅「相片」，
-       用戶開嚟睇先發現睇唔到（2026-11-29 報告）。 */
-    showToast('請先揀選或影一張相片，先可以上載！');
   }
+
+  /* 主流程：新版 GAS 已部署嗰陣，相片以原圖直存 Drive 獨立檔案，
+     平台狀態只記 driveId／driveUrl 連結，唔再將圖像塞入本機儲存，
+     由根本解決「儲存空間已滿」；檔案大過 15MB 就唔硬傳，行後備壓縮。 */
+  uploadBusy = true;
+  gasDrivePhotosSupported().then(function(driveOk){
+    if (driveOk && gasReady() && file.size <= 15 * 1024 * 1024){
+      showToast('相片以原圖上載去 Drive 中，請稍等…');
+      uploadPhotoToDrive(newPhotoId, file).then(function(media){
+        if (media) finalizePhoto(media);
+        else { showToast('Drive 上載失敗，改用本機方式儲存呢張相…'); finalizeCompressed(); }
+      });
+    } else {
+      finalizeCompressed();
+    }
+  });
 }
 
-/* ---------- 相片體積控制（2026-11-29「空間已滿」修正） ----------
+/* ---------- 相片體積控制（後備流程專用） ----------
+   新版 GAS（v2）已部署嗰陣，相片以原圖直存 Drive，唔經呢度；
+   以下壓縮只係後端未升級／Drive 上載失敗時嘅後備，確保上載唔會唔見。
+   （2026-11-29「空間已滿」修正）
    背景：成個平台狀態（連全部相片嘅 base64）成份寫入 localStorage 再同步上 Drive，
    而 localStorage 每個網站得約 5MB。舊制式最闊 720px、質素 0.72，而且只限闊度，
    直相保留成 720×1280，一張相成 135–400KB；五個人每日共 30 張，經同步合併後
@@ -1170,7 +1250,7 @@ function renderTasks(){
   + '<div class="card">'
   +   '<div class="card-title"><span style="display:flex;align-items:center;gap:8px;"><span class="task-num" style="background:#f97316;">2</span>任務二：上載相片</span>'
   +   '<span class="badge-pill" style="background:' + (photoDone ? '#ecfdf5' : 'var(--warn-bg)') + ';color:' + (photoDone ? '#059669' : 'var(--warn-text)') + ';">' + (photoDone ? '今日 ' + POOL.dailyPhotoGoal + ' 張已完成' : '每日最少 ' + POOL.dailyPhotoGoal + ' 張') + '</span></div>'
-  +   '<p class="hint" style="margin-top:0;">神造甚好・色彩尋寶：上載配合你今日代表色 <strong>' + cDef.name + '（' + cDef.meaning + '）</strong> 嘅相片，<strong>每日最少 6 張</strong>。地點、時段、事情只有你自己睇到。用感恩嘅眼光影低神創造嘅色彩，就係喺日常入面讚美天父嘅美善。</p>'
+  +   '<p class="hint" style="margin-top:0;">神造甚好・色彩尋寶：上載配合你今日代表色 <strong>' + cDef.name + '（' + cDef.meaning + '）</strong> 嘅相片，<strong>每日最少 6 張</strong>。地點、時段、事情只有你自己睇到。用感恩嘅眼光影低神創造嘅色彩，就係喺日常入面讚美天父嘅美善。相片會以原圖存入 Google Drive，平台只保留連結，唔再佔用手機儲存空間。</p>'
   +   '<p class="task-verse">「神看著一切所造的都甚好。」— 創世記 1:31｜「諸天述說神的榮耀。」— 詩篇 19:1</p>'
   +   '<div class="photo-slots">' + slots + '</div>'
   +   '<div class="progress-bg"><div class="progress-fill" style="width:' + pct + '%;background:#f97316;"></div></div>'
@@ -1360,6 +1440,11 @@ function cancelDeletePhoto(){
 function confirmDeletePhoto(photoId){
   var photo = state.photos.find(function(p){ return p.id === photoId; });
   if (!photo || photo.owner !== state.currentUser) return;
+  /* 相片本體存喺 Drive 嗰陣，一併通知後端將檔案移入垃圾桶，
+     唔好淨係刪平台記錄、留低孤兒檔案（失敗唔阻刪記錄）。 */
+  if (photo.driveId && gasReady()){
+    gasPost({ action:'deletePhoto', driveId:photo.driveId }).catch(function(){});
+  }
   if (!state.deletedPhotoIds) state.deletedPhotoIds = [];
   if (state.deletedPhotoIds.indexOf(photoId) < 0) state.deletedPhotoIds.push(photoId);
   state.photos = state.photos.filter(function(p){ return p.id !== photoId; });
@@ -1435,7 +1520,7 @@ function renderProfile(){
   + '</div>'
   + '<div class="card"><div class="card-title"><span>Drive 同步設定</span><span class="badge-pill" id="gasCfgState">' + (gasConfig().url ? '已連接' : '未設定') + '</span></div>'
   +   '<p class="hint" style="margin-top:0;">同步連結已預先設定。密碼只需喺每部手機輸入一次，之後只存喺呢部手機，登入即自動同步；唔輸入密碼就只會用本機儲存，睇唔到其他人嘅相。</p>'
-  +   '<p class="hint" style="margin-top:0;">本機儲存用量：平台資料約 <strong>' + fmtMB(stateJsonSize()) + '</strong>（含 ' + state.photos.length + ' 張相片）。手機瀏覽器畀每個網站嘅儲存空間有限（約 5MB），舊制式相片會特別佔位；㩒下面個掣可將舊相片壓細釋放空間（相片、競猜同獎金紀錄唔受影響），亦可喺動態牆刪除唔再需要嘅相片。</p>'
+  +   '<p class="hint" style="margin-top:0;">相片儲存：新版後端（GAS v2）部署後，新相會以原圖直存 Google Drive 檔案（資料夾「恩典五色光同步／恩典五色光相片」），平台只記住檔案連結，唔再將圖像塞入手機儲存；部署前上載嘅舊相會喺同步時自動搬去 Drive，標籤、競猜同獎金全部保留。本機儲存用量：平台資料約 <strong>' + fmtMB(stateJsonSize()) + '</strong>（含 ' + state.photos.length + ' 張相片）；搬遷完成後用量會大幅下降。下面個掣可將仍留在本機嘅舊相片壓細釋放空間（紀錄唔受影響），亦可喺動態牆刪除唔再需要嘅相片。</p>'
   +   '<button class="btn btn-outline" style="margin-bottom:10px;" onclick="manualShrinkPhotos()">壓縮舊相片・釋放儲存空間</button>'
   +   '<div class="field"><label>同步連結（Apps Script /exec 網址）</label><input type="url" id="gasUrl" placeholder="https://script.google.com/macros/s/…/exec" value="' + esc(gasConfig().url) + '" /></div>'
   +   '<div class="field"><label>同步密碼（每部手機只需輸入一次）</label><input type="password" id="gasToken" placeholder="輸入同步密碼" value="' + esc(gasConfig().token) + '" /></div>'
@@ -1447,6 +1532,7 @@ function saveGasSettings(){
   var token = document.getElementById('gasToken').value.trim();
   if (url && !gasUrlValid(url)){ showToast('同步連結格式唔啱：必須係 script.google.com 嘅 /exec 網址'); return; }
   try{ localStorage.setItem(GAS_CFG_KEY, JSON.stringify({ url:url, token:token })); }catch(e){}
+  GAS_DRIVE_PHOTOS = null; GAS_DRIVE_CHECK_AT = 0; /* 後端可能啱啱升級完，重新檢查 Drive 相片支援 */
   if (!url){ setSyncStatus('local'); showToast('已清除同步設定，改用本機儲存'); renderAll(); return; }
   showToast('同步設定已儲存，同步中…');
   syncPull(true).then(function(){ renderAll(); });
