@@ -590,6 +590,15 @@ function formHasUserInput(){
 }
 function adoptMerged(merged){
   var me = state.currentUser, tab = state.activeTab, wall = state.wallOwner;
+  /* 同步來回需時（尤其狀態含相片、手機網絡慢嗰陣，推送一次要幾秒）：
+     期間用戶可能已經做咗新嘢——競猜咗姊妹張相、收咗金句、上載或刪除咗相。
+     如果直接用「同步開始嗰陣」計好嘅 merged 覆蓋 state，呢啲新改動會成批被洗走，
+     persistLocal 仲會將洗白咗嘅狀態寫入本機，跟住嘅推送再推上雲端，永久遺失
+     （2026-11-29 報告：估咗人哋張相，對方收唔到，自己啱收嘅金句亦喺收藏冊消失）。
+     所以 adopt 前，將「而家呢一刻」嘅本機狀態同 merged 再合併一次：
+     合併係按 id 聯集＋金額取大值＋墓碑過濾，兩邊有嘅記錄全部保留，
+     同步期間嘅新改動就唔會被食咗，之後嘅定時推送會將佢哋送上雲端。 */
+  merged = mergeStates(state, merged);
   state = merged;
   state.currentUser = me; state.activeTab = tab; state.wallOwner = wall;
   persistLocal();
