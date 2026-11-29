@@ -427,11 +427,12 @@ function createInitialState(){
   PLAYERS.forEach(function(p){
     users[p] = { color:map[p], money:0, photoCount:0, dailyPhotoDates:[], totalSteps:0, dailyStepLogs:[], verses:[] };
   });
-  return { currentUser:null, activeTab:'tasks', wallOwner:null, colorDate:today, users:users, photos:[], guesses:[], updatedAt:0, resetId:RESET_ID };
+  return { currentUser:null, activeTab:'tasks', wallOwner:null, colorDate:today, users:users, photos:[], guesses:[], deletedPhotoIds:[], updatedAt:0, resetId:RESET_ID };
 }
 
 var state = loadState();
 var selectedPhotoId = null;
+var pendingDeletePhotoId = null;
 
 function loadState(){
   try{
@@ -441,6 +442,7 @@ function loadState(){
       if (s && s.users && s.users['YUMI']){
         /* 重設前嘅本機舊資料：首次載入新版即歸零，只做一次 */
         if (s.resetId !== RESET_ID) return createInitialState();
+        if (!s.deletedPhotoIds) s.deletedPhotoIds = [];
         var today = todayStr();
         if (s.colorDate !== today){
           var map = dailyAssignmentFor(today);
@@ -474,6 +476,7 @@ function setSyncStatus(mode){
 function normalizeCloudState(s){
   if (!s.photos) s.photos = [];
   if (!s.guesses) s.guesses = [];
+  if (!s.deletedPhotoIds) s.deletedPhotoIds = [];
   return s;
 }
 /* 按 id 合併兩份狀態，避免兩部機同時上載時互相覆蓋（金額／步數只升唔跌，取較大值） */
@@ -536,6 +539,15 @@ function mergeStates(local, cloud){
     PLAYERS.forEach(function(p){ if (out.users[p] && cloud.users[p]) out.users[p].color = cloud.users[p].color; });
   } else if (local.colorDate){
     out.colorDate = local.colorDate;
+  }
+  /* 已刪除相片嘅墓碑名單：兩邊合併後，被刪嘅相（同佢嘅競猜）唔可以經同步返生 */
+  var deletedSet = {};
+  (local.deletedPhotoIds || []).forEach(function(id){ deletedSet[id] = true; });
+  (cloud.deletedPhotoIds || []).forEach(function(id){ deletedSet[id] = true; });
+  out.deletedPhotoIds = Object.keys(deletedSet);
+  if (out.deletedPhotoIds.length){
+    out.photos = out.photos.filter(function(p){ return !deletedSet[p.id]; });
+    out.guesses = out.guesses.filter(function(g){ return !deletedSet[g.photoId]; });
   }
   out.updatedAt = Math.max(local.updatedAt || 0, cloud.updatedAt || 0);
   if (lReset || cReset) out.resetId = RESET_ID;
@@ -1129,6 +1141,22 @@ function openPhotoView(photoId){
       + '<button class="btn" onclick="submitGuess(\'' + photo.id + '\')">鎖定並提交競猜（剩 ' + rem + ' 次）</button></div>';
   }
 
+  var deleteHtml = '';
+  if (isMine){
+    if (pendingDeletePhotoId === photo.id){
+      deleteHtml = '<div class="pv-box" style="border-color:#991b1b;">'
+        + '<div style="font-weight:800;margin-bottom:8px;">確定要刪除呢張相？</div>'
+        + '<div style="color:#d1d5db;margin-bottom:10px;">刪除後無法復原，只會刪除呢一張相片，其他相片不受影響。</div>'
+        + '<button class="btn btn-danger" onclick="confirmDeletePhoto(\'' + photo.id + '\')">確認刪除此相片</button>'
+        + '<button class="btn" style="background:#26262b;border:1px solid #3f3f46;margin-top:8px;" onclick="cancelDeletePhoto()">取消</button>'
+        + '</div>';
+    } else {
+      deleteHtml = '<div style="margin-top:14px;">'
+        + '<button class="btn btn-danger" onclick="requestDeletePhoto(\'' + photo.id + '\')">刪除此相片</button>'
+        + '</div>';
+    }
+  }
+
   document.getElementById('photoViewInner').innerHTML = ''
     + '<div class="pv-top"><span style="font-weight:900;letter-spacing:2px;"><span style="color:' + cDef.hex + ';">●</span> ' + photo.owner + '・' + cDef.name + '主題</span>'
     + '<button class="pv-close" onclick="closePhotoView()">✕ 關閉</button></div>'
@@ -1136,13 +1164,40 @@ function openPhotoView(photoId){
         ? '<img class="pv-img" src="' + esc(photoSrc(photo)) + '" alt="' + esc(photo.clue) + '" />'
         : '<div class="pv-ph" style="background:' + cDef.hex + ';">' + esc(photo.clue) + '</div>')
     + '<div style="font-size:13px;margin-top:10px;">畫面提示：' + esc(photo.clue) + '<span style="color:#9ca3af;">｜' + photo.date + '</span></div>'
-    + body;
+    + body
+    + deleteHtml;
   document.getElementById('photoView').classList.add('open');
   document.getElementById('photoView').scrollTop = 0;
 }
 function closePhotoView(){
   selectedPhotoId = null;
+  pendingDeletePhotoId = null;
   document.getElementById('photoView').classList.remove('open');
+}
+function requestDeletePhoto(photoId){
+  pendingDeletePhotoId = photoId;
+  openPhotoView(photoId);
+  var inner = document.getElementById('photoViewInner');
+  if (inner) inner.scrollTop = inner.scrollHeight;
+  document.getElementById('photoView').scrollTop = document.getElementById('photoView').scrollHeight;
+}
+function cancelDeletePhoto(){
+  var id = selectedPhotoId;
+  pendingDeletePhotoId = null;
+  if (id) openPhotoView(id);
+}
+function confirmDeletePhoto(photoId){
+  var photo = state.photos.find(function(p){ return p.id === photoId; });
+  if (!photo || photo.owner !== state.currentUser) return;
+  if (!state.deletedPhotoIds) state.deletedPhotoIds = [];
+  if (state.deletedPhotoIds.indexOf(photoId) < 0) state.deletedPhotoIds.push(photoId);
+  state.photos = state.photos.filter(function(p){ return p.id !== photoId; });
+  state.guesses = state.guesses.filter(function(g){ return g.photoId !== photoId; });
+  pendingDeletePhotoId = null;
+  saveState();
+  closePhotoView();
+  renderAll();
+  showToast('已刪除該相片');
 }
 
 /* ================= 個人主頁 ================= */
