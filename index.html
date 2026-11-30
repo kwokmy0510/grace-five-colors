@@ -330,8 +330,11 @@ var RESET_ID = 'grace_reset_2026-11-29_2';
    分配，唔可以同之前兩日相同（見下面 COLOR_OVERRIDES），版本標記再更新。
    2026-12-01 第四次改：MY 指示明天（2026-12-02）顏色照樣隨機分配，
    但唔可以同之前嘅顏色重複，同日新增紫色、粉紅色兩種顏色（七色池，
-   見下面 COLOR_IDS_EXTENDED 同 dailyAssignmentFor），版本標記再更新。 */
-var APP_VERSION = '2026-12-02-seven-colors-v1';
+   見下面 COLOR_IDS_EXTENDED 同 dailyAssignmentFor），版本標記再更新。
+   2026-12-01 第五次改：MY 指示調動獎金池——同行王週獎總額 $150 改為
+   $50，步數獎池 $500 改為 $400，騰出 $100 撥入競猜獎池（$600 改為
+   $700），總額 $1,500 不變，版本標記再更新。 */
+var APP_VERSION = '2026-12-01-prize-pools-v1';
 
 /* ---------- Drive 同步（Google Apps Script）設定 ----------
    已預先植入用戶提供嘅 GAS /exec 連結：首次開連結、登入後即指向同一後端。
@@ -562,11 +565,14 @@ var TIME_SLOTS = [
   '下午 12:00 - 15:59','黃昏 16:00 - 19:59','晚上 20:00 - 23:59'
 ];
 
-/* 獎金池結構（後台計算用，總額 $1,500） */
+/* 獎金池結構（後台計算用，總額 $1,500）
+   2026-12-01 調整：同行王週獎總額由 $150 改為 $50（第一名 $30＋第二名 $20），
+   步數獎池由 $500 改為 $400（每日步數 $350＋週獎 $50），騰出嘅 $100 撥入
+   競猜獎池（$600 改為 $700）；相片獎池 $400 及總額 $1,500 不變。 */
 var POOL = {
   photoTotal: 400, photoDailyCap: 245, photoDailyReward: 7,  photoBonus1: 105, photoBonus2: 50,
-  guessTotal: 600, guessMaxEach: 8,
-  stepTotal: 500,  stepDailyCap: 350,  stepDailyReward: 10, stepBonus1: 100,  stepBonus2: 50,
+  guessTotal: 700, guessMaxEach: 8,
+  stepTotal: 400,  stepDailyCap: 350,  stepDailyReward: 10, stepBonus1: 30,  stepBonus2: 20,
   activityDays: 7, dailyPhotoGoal: 6, stepGoal: 8000
 };
 
@@ -1705,8 +1711,8 @@ function renderBoard(){
   +   '<div class="pool-label"><span>餘下獎金</span><span>HK$' + poolRemaining + ' / $1,500</span></div>'
   +   '<div class="bar-bg" style="height:14px;margin-bottom:12px;"><div class="bar-fill" style="width:' + poolRemainPct + '%;background:var(--good);"></div></div>'
   +   '<div class="pool-row"><div class="pool-label"><span>相片獎池（餘下 HK$' + Math.max(0, 400 - pools.photoPaid) + '）</span><span>已派 HK$' + pools.photoPaid + ' / $400</span></div><div class="bar-bg"><div class="bar-fill" style="width:' + Math.min(100, pools.photoPaid/400*100) + '%;background:#f97316;"></div></div></div>'
-  +   '<div class="pool-row"><div class="pool-label"><span>競猜獎池（餘下 HK$' + Math.max(0, 600 - pools.guessPaid) + '）</span><span>已派 HK$' + pools.guessPaid + ' / $600</span></div><div class="bar-bg"><div class="bar-fill" style="width:' + Math.min(100, pools.guessPaid/600*100) + '%;background:#3b82f6;"></div></div></div>'
-  +   '<div class="pool-row" style="margin-bottom:0;"><div class="pool-label"><span>步數獎池（餘下 HK$' + Math.max(0, 500 - pools.stepPaid) + '）</span><span>已派 HK$' + pools.stepPaid + ' / $500</span></div><div class="bar-bg"><div class="bar-fill" style="width:' + Math.min(100, pools.stepPaid/500*100) + '%;background:#10b981;"></div></div></div>'
+  +   '<div class="pool-row"><div class="pool-label"><span>競猜獎池（餘下 HK$' + Math.max(0, 700 - pools.guessPaid) + '）</span><span>已派 HK$' + pools.guessPaid + ' / $700</span></div><div class="bar-bg"><div class="bar-fill" style="width:' + Math.min(100, pools.guessPaid/700*100) + '%;background:#3b82f6;"></div></div></div>'
+  +   '<div class="pool-row" style="margin-bottom:0;"><div class="pool-label"><span>步數獎池（餘下 HK$' + Math.max(0, 400 - pools.stepPaid) + '）</span><span>已派 HK$' + pools.stepPaid + ' / $400</span></div><div class="bar-bg"><div class="bar-fill" style="width:' + Math.min(100, pools.stepPaid/400*100) + '%;background:#10b981;"></div></div></div>'
   + '</div>'
 
   + '<div class="card"><div class="card-title"><span>恩典總資產排行榜</span></div>'
