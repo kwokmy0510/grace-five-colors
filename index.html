@@ -245,7 +245,7 @@
         <span class="intro-num" style="background:#3b82f6;">3</span>
         <div class="intro-task-body">
           <p class="intro-task-title">任務三：競猜姊妹嘅相片・彼此相愛 <span class="reward">單張最高 +HK$8</span></p>
-          <p class="intro-task-desc">去動態牆睇其他姊妹嘅相，估佢哋影相嘅時段、地點同事情：估中<strong>時段 +HK$2</strong>、<strong>地點 +HK$3</strong>、<strong>事情 +HK$3</strong>，一張相最高賺 <strong>HK$8</strong>。<strong>每人對每張相只可以競猜一次</strong>，提交後鎖定、不可更改。每日可以競猜多張相，但<strong>每日獎金只會計當天猜中而獎金最高嘅三張相</strong>，其餘猜中嘅相唔會另計獎金。地點同事情要由出相嘅姊妹親自批改確認先會計分；批改完成後，系統會自動重新揀選當日最高獎金嘅三張計算。競猜嘅意義唔只在於估中，而係用心了解姊妹嘅生活——留意佢哋去過邊、做緊咩，為佢哋嘅需要代禱，實踐主耶穌「彼此相愛」嘅命令。</p>
+          <p class="intro-task-desc">去動態牆睇其他姊妹嘅相，估佢哋影相嘅時段、地點同事情：估中<strong>時段 +HK$2</strong>、<strong>地點 +HK$3</strong>、<strong>事情 +HK$3</strong>，一張相最高賺 <strong>HK$8</strong>。<strong>每人對每張相只可以競猜一次</strong>，提交後鎖定、不可更改。<strong>競猜次數不限</strong>，每日可以競猜多張相；呢度嘅「三張」只係最後得分嘅數目——<strong>每日獎金只會計當天猜中而獎金最高嘅三張相</strong>，其餘猜中嘅相唔會另計獎金，但仍然可以繼續競猜。地點同事情要由出相嘅姊妹親自批改確認先會計分；批改完成後，系統會自動重新揀選當日最高獎金嘅三張計算。競猜嘅意義唔只在於估中，而係用心了解姊妹嘅生活——留意佢哋去過邊、做緊咩，為佢哋嘅需要代禱，實踐主耶穌「彼此相愛」嘅命令。</p>
           <p class="intro-task-verse">「我賜給你們一條新命令，乃是叫你們彼此相愛；我怎樣愛你們，你們也要怎樣相愛。」— 約翰福音 13:34｜「兩個人總比一個人好。」— 傳道書 4:9</p>
         </div>
       </div>
@@ -316,6 +316,13 @@ var STORAGE_KEY = 'grace_five_colors_v4_upper';
    本機舊資料首次載入即丟棄，雲端舊資料喺合併時被丟棄，唔會再同步返嚟。
    本機同雲端都帶新標記之後，一切回復正常同步，唔會再自動清空。 */
 var RESET_ID = 'grace_reset_2026-11-29_2';
+
+/* ---------- 版本標記（舊版快取自癒用，見檔尾 checkForNewVersion） ----------
+   2026-11-30 有姊妹反映「今日估了三次之後便不能再估」：現行版本嘅
+   submitGuess 根本冇任何次數上限，嗰個封鎖係舊版「對每位姊妹 3 次
+   競猜配額」（getRemainingQuota）——佢部手機仲行緊快取咗嘅舊版頁面。
+   每次改玩法都要順手改呢個標記，行緊舊版嘅頁面先至識自動攞新版。 */
+var APP_VERSION = '2026-11-30-guess-unlimited-v1';
 
 /* ---------- Drive 同步（Google Apps Script）設定 ----------
    已預先植入用戶提供嘅 GAS /exec 連結：首次開連結、登入後即指向同一後端。
@@ -798,6 +805,10 @@ function getPoolStats(){
 /* ---------- 競猜新玩法（每張相每人一次＋每日只計最高三張） ----------
    規則：每人對另一人上載嘅每一張相只可以競猜一次（以 photoId＋guesser 鎖定，
    submitGuess 已有防重覆檢查）；唔再設「對每位姊妹 3 次」嘅總配額。
+   【2026-11-30 定案】競猜次數不限：唔可以喺 submitGuess／大圖頁面加入任何
+   以「今日已猜次數」封鎖提交嘅檢查；「三張」只係最後得分（計獎金）嘅數目，
+   由 dailyGuessSummary 揀選，唔係競猜上限。舊版嘅 3 次配額封鎖已廢除，
+   有姊妹再遇到「估三次就估唔到」即係佢部機仲行緊快取舊版（見 APP_VERSION）。
    每日獎金：將競猜者當日全部競猜按得分（時段 $2＋地點 $3＋事情 $3）由高至低排，
    只取最高嘅三張計獎金，其餘猜中亦不計。批改喺競猜之後先完成，得分會變，
    所以獎金唔再逐項即時入帳，而係每次競猜／批改後重算「每日最高三張」總額，
@@ -1157,7 +1168,7 @@ function submitGuess(photoId){
   });
   var delta = applyGuessEarningsDelta(me, prevEarnings);
   saveState(); renderAll(); openPhotoView(photoId);
-  triggerVerse('fellowship', '已鎖定競猜！時段' + (timeCorrect ? '估中 (+HK$2)' : '未中') + (placeAuto ? '、地點估中 (+HK$3)' : '') + '，待 ' + photo.owner + ' 批改其餘部分。每日獎金只計當日最高嘅三張，呢張暫入帳 +HK$' + delta);
+  triggerVerse('fellowship', '已鎖定競猜！時段' + (timeCorrect ? '估中 (+HK$2)' : '未中') + (placeAuto ? '、地點估中 (+HK$3)' : '') + '，待 ' + photo.owner + ' 批改其餘部分。每日獎金只計當日最高嘅三張（只係得分數目，競猜次數不限，可繼續估其他相），呢張暫入帳 +HK$' + delta);
 }
 function judgeGuess(guessId, field, isCorrect){
   var g = state.guesses.find(function(x){ return x.id === guessId; });
@@ -1269,7 +1280,7 @@ function renderTasks(){
   + '<div class="card">'
   +   '<div class="card-title"><span style="display:flex;align-items:center;gap:8px;"><span class="task-num" style="background:#3b82f6;">3</span>任務三：競猜別人嘅相片</span>'
   +   '<span class="badge-pill">最高每張 +HK$8</span></div>'
-  +   '<p class="hint" style="margin-top:0;">同心競猜・彼此相愛：去動態牆睇其他姊妹嘅相，估佢哋影相嘅<strong>時段、地點、事情</strong>。<strong>每人對每張相只可以競猜一次</strong>；每日可以猜多張，但<strong>每日獎金只計當天猜中而獎金最高嘅三張相</strong>。你今日已猜 <strong>' + todayGuessCount + ' 張</strong>，暫計入獎金 <strong>HK$' + todayGuessEarned + '</strong>（最高三張）。用心了解姊妹嘅生活，記得為佢哋祈禱守望——呢份關心，係主最喜悅嘅事。</p>'
+  +   '<p class="hint" style="margin-top:0;">同心競猜・彼此相愛：去動態牆睇其他姊妹嘅相，估佢哋影相嘅<strong>時段、地點、事情</strong>。<strong>每人對每張相只可以競猜一次</strong>；<strong>競猜次數不限</strong>，每日可以猜多張，「三張」只係最後得分嘅數目——<strong>每日獎金只計當天猜中而獎金最高嘅三張相</strong>。你今日已猜 <strong>' + todayGuessCount + ' 張</strong>，暫計入獎金 <strong>HK$' + todayGuessEarned + '</strong>（最高三張）。用心了解姊妹嘅生活，記得為佢哋祈禱守望——呢份關心，係主最喜悅嘅事。</p>'
   +   '<p class="task-verse">「你們要彼此相愛，像我愛你們一樣；這就是我的命令。」— 約翰福音 15:12</p>'
   +   '<div class="quota-grid" style="margin-bottom:10px;">'
   +   PLAYERS.filter(function(p){ return p !== me; }).map(function(o){
@@ -1379,13 +1390,13 @@ function openPhotoView(photoId){
     var counted = !!dailyGuessSummary(me, guessDateOf(myGuess)).topIds[myGuess.id];
     var pending = (myGuess.placeCorrect === null || myGuess.activityCorrect === null);
     body = '<div class="pv-box"><strong style="color:#34d399;">已鎖定競猜</strong>（' + (pending ? '等待 ' + photo.owner + ' 批改中' : '已結算') + '）<br>'
-      + '呢張相得分：HK$' + earned + '｜' + (counted ? '已計入競猜當日獎金最高嘅三張' : '未入競猜當日獎金最高嘅三張，暫不計獎金') + '<br>'
+      + '呢張相得分：HK$' + earned + '｜' + (counted ? '已計入競猜當日獎金最高嘅三張' : '未入競猜當日獎金最高嘅三張，暫不計獎金（只係唔計獎金，競猜次數不限，可繼續估其他相）') + '<br>'
       + '時段：' + esc(myGuess.guessTime) + '（' + (myGuess.timeCorrect ? '估中 +$2' : '估錯') + '）<br>'
       + '地點：' + esc(myGuess.guessPlace) + '（' + (myGuess.placeCorrect === null ? '待批改' : myGuess.placeCorrect ? '估中 +$3' : '估錯') + '）<br>'
       + '事情：' + esc(myGuess.guessActivity) + '（' + (myGuess.activityCorrect === null ? '待批改' : myGuess.activityCorrect ? '估中 +$3' : '估錯') + '）</div>';
   } else {
     body = '<div class="pv-box"><div style="font-weight:800;margin-bottom:8px;">推測 ' + photo.owner + ' 呢張相嘅隱藏真相（每人每張相只可競猜一次，提交後鎖定，不可更改）：</div>'
-      + '<div style="font-size:12px;color:#a6aab4;margin-bottom:8px;">✝️ 競猜小提醒：每日獎金只計當天猜中而獎金最高嘅三張相。用心留意姊妹嘅生活細節，就係學習彼此相愛、互相守望；估完不妨為 ' + photo.owner + ' 祈禱，送上祝福。</div>'
+      + '<div style="font-size:12px;color:#a6aab4;margin-bottom:8px;">✝️ 競猜小提醒：競猜次數不限，可以逐張估晒姊妹嘅相；「三張」只係最後得分嘅數目，每日獎金只計當天猜中而獎金最高嘅三張相。用心留意姊妹嘅生活細節，就係學習彼此相愛、互相守望；估完不妨為 ' + photo.owner + ' 祈禱，送上祝福。</div>'
       + '<select id="pv_g_time">' + TIME_SLOTS.map(function(s){ return '<option value="' + s + '">' + s + '</option>'; }).join('') + '</select>'
       + '<input type="text" id="pv_g_place" placeholder="推測地點（純地名，如：旺角、學校）" />'
       + '<input type="text" id="pv_g_act" maxlength="10" placeholder="推測事情（10 字以內）" />'
@@ -1605,6 +1616,28 @@ if (state.currentUser && PLAYERS.indexOf(state.currentUser) >= 0){
   startAutoSync();
   syncPull(false); /* 一開連結就自動同步 */
 }
+/* ---------- 舊版快取自癒（只限 GitHub Pages 正式站） ----------
+   背景見 APP_VERSION 註解：玩法改咗之後，個別手機可能仲行緊快取咗嘅
+   舊版頁面（例如舊版「對每位姊妹 3 次配額」會封鎖競猜）。正式站載入時
+   用 no-store 攞一次最新 index.html 比對版本標記，唔同就自動重新載入
+   一次攞新版；sessionStorage 守衛確保同一版本只自動重載一次，唔會死循環。
+   Muse 預覽同其他來源一律唔行呢段，免得誤觸重載。 */
+(function checkForNewVersion(){
+  try{
+    if (!/(^|\.)github\.io$/.test(location.hostname)) return;
+    if (!window.fetch) return;
+    fetch('index.html', { cache:'no-store' }).then(function(r){ return r.text(); }).then(function(txt){
+      var m = /APP_VERSION = '([^']+)'/.exec(txt || '');
+      if (!m || m[1] === APP_VERSION) return;
+      var key = 'grace_update_reloaded_for', seen = '';
+      try{ seen = sessionStorage.getItem(key) || ''; }catch(e){}
+      if (seen === m[1]) return;
+      try{ sessionStorage.setItem(key, m[1]); }catch(e){}
+      location.reload();
+    }).catch(function(){});
+  }catch(e){}
+})();
+
 /* 舊制式相片體積過大係「空間已滿」主因：開頁時若本機資料明顯偏大，
    自動將過大嘅舊相壓細一次救急（只縮圖像，紀錄全保留），等用戶唔使手動處理。 */
 setTimeout(function(){
