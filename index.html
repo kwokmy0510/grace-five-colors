@@ -321,8 +321,10 @@ var RESET_ID = 'grace_reset_2026-11-29_2';
    2026-11-30 有姊妹反映「今日估了三次之後便不能再估」：現行版本嘅
    submitGuess 根本冇任何次數上限，嗰個封鎖係舊版「對每位姊妹 3 次
    競猜配額」（getRemainingQuota）——佢部手機仲行緊快取咗嘅舊版頁面。
-   每次改玩法都要順手改呢個標記，行緊舊版嘅頁面先至識自動攞新版。 */
-var APP_VERSION = '2026-11-30-guess-unlimited-v1';
+   每次改玩法都要順手改呢個標記，行緊舊版嘅頁面先至識自動攞新版。
+   2026-12-01：按 MY 指示，今日 YCY 同 ESTHER 嘅代表色對調
+   （見下面 COLOR_SWAPS），版本標記同步更新，等各部手機攞到對調版。 */
+var APP_VERSION = '2026-12-01-swap-ycy-esther-v1';
 
 /* ---------- Drive 同步（Google Apps Script）設定 ----------
    已預先植入用戶提供嘅 GAS /exec 連結：首次開連結、登入後即指向同一後端。
@@ -405,6 +407,12 @@ var PLAYERS = ['YUMI', 'YCY', 'APPLE', 'TY', 'ESTHER'];
 /* 代表色每日隨機抽取：五色不重複分配畀五個人；
    以日期做種子，五部手機同一日會計出同一分配，毋須等同步都一致。 */
 var COLOR_IDS = ['red','yellow','orange','green','blue'];
+/* 單日人手對調（MY 指示）：指定日期將兩位姊妹嘅代表色互換，
+   只影響該日，其他日子嘅隨機分配不變。五部手機用同一函數計，
+   毋須等同步都會一致對調。
+   2026-12-01：YCY ↔ ESTHER（原分配 YCY 紅色、ESTHER 黃色，
+   對調後 YCY 黃色、ESTHER 紅色）。 */
+var COLOR_SWAPS = { '2026-12-01': ['YCY', 'ESTHER'] };
 function dailyAssignmentFor(dateStr){
   var h = 2166136261;
   var s = String(dateStr || '');
@@ -415,16 +423,25 @@ function dailyAssignmentFor(dateStr){
   for (var j = ids.length - 1; j > 0; j--){ var k = Math.floor(rnd() * (j + 1)); var tmp = ids[j]; ids[j] = ids[k]; ids[k] = tmp; }
   var map = {};
   PLAYERS.forEach(function(p, idx){ map[p] = ids[idx]; });
+  var sw = COLOR_SWAPS[String(dateStr || '')];
+  if (sw && map[sw[0]] && map[sw[1]]){
+    var t = map[sw[0]]; map[sw[0]] = map[sw[1]]; map[sw[1]] = t;
+  }
   return map;
 }
 function ensureDailyColors(){
   if (typeof state === 'undefined' || !state || !state.users) return false;
   var today = todayStr();
-  if (state.colorDate === today) return false;
   var map = dailyAssignmentFor(today);
-  PLAYERS.forEach(function(p){ if (state.users[p]) state.users[p].color = map[p]; });
-  state.colorDate = today;
-  return true;
+  /* 唔只新一日先更新：即使 colorDate 已係今日，只要現存顏色同
+     今日分配（包括單日對調）唔一致，都即刻修正——咁今朝已經開過
+     平台、拎咗對調前顏色嘅手機，載入新版後都會自動對調返啱。 */
+  var changed = false;
+  if (state.colorDate !== today){ state.colorDate = today; changed = true; }
+  PLAYERS.forEach(function(p){
+    if (state.users[p] && state.users[p].color !== map[p]){ state.users[p].color = map[p]; changed = true; }
+  });
+  return changed;
 }
 
 var COLOR_DEFS = {
@@ -494,11 +511,11 @@ function loadState(){
         if (s.resetId !== RESET_ID) return createInitialState();
         if (!s.deletedPhotoIds) s.deletedPhotoIds = [];
         var today = todayStr();
-        if (s.colorDate !== today){
-          var map = dailyAssignmentFor(today);
-          PLAYERS.forEach(function(p){ if (s.users[p]) s.users[p].color = map[p]; });
-          s.colorDate = today;
-        }
+        /* 一律以今日分配（包括單日對調）為準：新一日固然要換色，
+           同一日若存檔顏色係對調前嘅舊分配，亦喺載入時修正。 */
+        var map = dailyAssignmentFor(today);
+        PLAYERS.forEach(function(p){ if (s.users[p]) s.users[p].color = map[p]; });
+        s.colorDate = today;
         return s;
       }
     }
@@ -631,6 +648,13 @@ function mergeStates(local, cloud){
     PLAYERS.forEach(function(p){ if (out.users[p] && cloud.users[p]) out.users[p].color = cloud.users[p].color; });
   } else if (local.colorDate){
     out.colorDate = local.colorDate;
+  }
+  /* 顏色最終以該日嘅決定性分配為準（dailyAssignmentFor 包含單日對調）：
+     防止對調前嘅舊分配經雲端合併返生——同一日期時上面嘅邏輯唔會抄雲端顏色，
+     若雲端已係對調版、本機仲係舊版，唔加呢步本機永遠唔會跟到對調。 */
+  if (out.colorDate){
+    var cmap = dailyAssignmentFor(out.colorDate);
+    PLAYERS.forEach(function(p){ if (out.users[p]) out.users[p].color = cmap[p]; });
   }
   /* 已刪除相片嘅墓碑名單：兩邊合併後，被刪嘅相（同佢嘅競猜）唔可以經同步返生 */
   var deletedSet = {};
