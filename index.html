@@ -325,8 +325,10 @@ var RESET_ID = 'grace_reset_2026-11-29_2';
    2026-12-01：按 MY 指示，今日 YCY 同 ESTHER 嘅代表色對調
    （見下面 COLOR_SWAPS），版本標記同步更新，等各部手機攞到對調版。
    2026-12-01 再改：MY 再指示 YCY 再轉另一隻色、其他人亦全部換色，
-   唔好同之前相同（見下面 COLOR_OVERRIDES），版本標記再更新。 */
-var APP_VERSION = '2026-12-01-recolor-all-v2';
+   唔好同之前相同（見下面 COLOR_OVERRIDES），版本標記再更新。
+   2026-12-01 第三次改：MY 指示 ESTHER 今日要係紅色，其他人再重新
+   分配，唔可以同之前兩日相同（見下面 COLOR_OVERRIDES），版本標記再更新。 */
+var APP_VERSION = '2026-12-01-esther-red-v3';
 
 /* ---------- Drive 同步（Google Apps Script）設定 ----------
    已預先植入用戶提供嘅 GAS /exec 連結：首次開連結、登入後即指向同一後端。
@@ -417,12 +419,17 @@ var COLOR_SWAPS = {};
    指定日期直接指定五人嘅代表色，只影響該日。
    2026-12-01 歷程：隨機分配 YUMI 藍、YCY 紅、APPLE 綠、TY 橙、
    ESTHER 黃；第一次改動將 YCY↔ESTHER 對調（YCY 黃、ESTHER 紅）；
-   第二次改動（MY 再指示）：YCY 再轉另一隻色、其他人亦全部換色，
-   唔好同之前相同——新分配同時避開隨機分配同對調後分配：
-   YUMI 紅（之前藍）、YCY 綠（之前紅／黃）、APPLE 黃（之前綠）、
-   TY 藍（之前橙）、ESTHER 橙（之前黃／紅），五色不重複。 */
+   第二次改動：YCY 再轉另一隻色、其他人亦全部換色（YUMI 紅、
+   YCY 綠、APPLE 黃、TY 藍、ESTHER 橙）；
+   第三次改動（MY 指示）：ESTHER 今日要係紅色，其他人再重新分配，
+   唔可以同之前兩日相同。之前兩日隨機分配——11-29：YUMI 橙、YCY 紅、
+   APPLE 綠、TY 藍、ESTHER 黃；11-30：YUMI 紅、YCY 黃、APPLE 橙、
+   TY 綠、ESTHER 藍。新分配每人同時避開 11-29、11-30 兩日顏色，
+   亦避開今日隨機版、對調版同第二次改動版（ESTHER 紅色係指定，
+   同對調版相同屬無可避免）：YUMI 綠、YCY 橙、APPLE 藍、TY 黃、
+   ESTHER 紅，五色不重複。 */
 var COLOR_OVERRIDES = {
-  '2026-12-01': { YUMI:'red', YCY:'green', APPLE:'yellow', TY:'blue', ESTHER:'orange' }
+  '2026-12-01': { YUMI:'green', YCY:'orange', APPLE:'blue', TY:'yellow', ESTHER:'red' }
 };
 function dailyAssignmentFor(dateStr){
   var h = 2166136261;
