@@ -327,8 +327,11 @@ var RESET_ID = 'grace_reset_2026-11-29_2';
    2026-12-01 再改：MY 再指示 YCY 再轉另一隻色、其他人亦全部換色，
    唔好同之前相同（見下面 COLOR_OVERRIDES），版本標記再更新。
    2026-12-01 第三次改：MY 指示 ESTHER 今日要係紅色，其他人再重新
-   分配，唔可以同之前兩日相同（見下面 COLOR_OVERRIDES），版本標記再更新。 */
-var APP_VERSION = '2026-12-01-esther-red-v3';
+   分配，唔可以同之前兩日相同（見下面 COLOR_OVERRIDES），版本標記再更新。
+   2026-12-01 第四次改：MY 指示明天（2026-12-02）顏色照樣隨機分配，
+   但唔可以同之前嘅顏色重複，同日新增紫色、粉紅色兩種顏色（七色池，
+   見下面 COLOR_IDS_EXTENDED 同 dailyAssignmentFor），版本標記再更新。 */
+var APP_VERSION = '2026-12-02-seven-colors-v1';
 
 /* ---------- Drive 同步（Google Apps Script）設定 ----------
    已預先植入用戶提供嘅 GAS /exec 連結：首次開連結、登入後即指向同一後端。
@@ -431,7 +434,9 @@ var COLOR_SWAPS = {};
 var COLOR_OVERRIDES = {
   '2026-12-01': { YUMI:'green', YCY:'orange', APPLE:'blue', TY:'yellow', ESTHER:'red' }
 };
-function dailyAssignmentFor(dateStr){
+/* 五色年代嘅基本分配（2026-12-01 或之前用）：種子洗牌＋對調＋人手分配，
+   邏輯同結果維持不變，之前日子嘅顏色唔會因今次改動而走樣。 */
+function baseAssignmentFor(dateStr){
   var h = 2166136261;
   var s = String(dateStr || '');
   for (var i = 0; i < s.length; i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
@@ -450,6 +455,82 @@ function dailyAssignmentFor(dateStr){
     PLAYERS.forEach(function(p){ if (ov[p] && COLOR_IDS.indexOf(ov[p]) >= 0) map[p] = ov[p]; });
   }
   return map;
+}
+
+/* ---------- 2026-12-02 起：七色池＋顏色不重複規則（MY 指示） ----------
+   明天（2026-12-02）起新增紫色、粉紅色，顏色池由五色變七色；每日仍然
+   隨機分配、五人顏色互不重複，而且每人當日嘅顏色唔可以同之前任何一日
+   （由活動首日 2026-11-29 起計）自己用過嘅顏色重複。
+   做法係純函數逐日推算：由 2026-11-29 起逐日計分配、記低每人用過嘅
+   顏色，去到目標嗰日就用種子隨機洗七色、逐人揀未用過又未畀人揀嘅色。
+   五部手機計出嚟嘅結果完全一致，毋須等同步。 */
+var COLOR_IDS_EXTENDED = ['red','yellow','orange','green','blue','purple','pink'];
+var COLOR_POOL_FROM = '2026-12-02';
+var COLOR_HISTORY_FROM = '2026-11-29';
+function nextDateStr(d){
+  var parts = String(d).split('-');
+  var t = Date.UTC(+parts[0], +parts[1] - 1, +parts[2]) + 86400000;
+  var nd = new Date(t);
+  function p2(n){ return (n < 10 ? '0' : '') + n; }
+  return nd.getUTCFullYear() + '-' + p2(nd.getUTCMonth() + 1) + '-' + p2(nd.getUTCDate());
+}
+function seededShuffleIds(ids, seedText){
+  var h = 2166136261;
+  var s = String(seedText || '');
+  for (var i = 0; i < s.length; i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  var seed = (h >>> 0) || 1;
+  function rnd(){ seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; }
+  var out = ids.slice();
+  for (var j = out.length - 1; j > 0; j--){ var k = Math.floor(rnd() * (j + 1)); var tmp = out[j]; out[j] = out[k]; out[k] = tmp; }
+  return out;
+}
+function extendedAssignmentFor(dateStr, usedAll, usedPrev){
+  /* 逐步放寬，保證一定計到：先避開之前所有日子 → 只避開昨日 → 唔避 */
+  var pools = [usedAll, usedPrev, null];
+  for (var phase = 0; phase < pools.length; phase++){
+    var used = pools[phase];
+    for (var attempt = 0; attempt < 60; attempt++){
+      var ids = seededShuffleIds(COLOR_IDS_EXTENDED, dateStr + '#x' + phase + ':' + attempt);
+      var map = {}, taken = {}, ok = true;
+      for (var pi = 0; pi < PLAYERS.length; pi++){
+        var p = PLAYERS[pi], pick = null;
+        for (var i = 0; i < ids.length; i++){
+          if (!taken[ids[i]] && !(used && used[p] && used[p][ids[i]])){ pick = ids[i]; break; }
+        }
+        if (!pick){ ok = false; break; }
+        map[p] = pick; taken[pick] = true;
+      }
+      if (ok){
+        var sw = COLOR_SWAPS[dateStr];
+        if (sw && map[sw[0]] && map[sw[1]]){ var t = map[sw[0]]; map[sw[0]] = map[sw[1]]; map[sw[1]] = t; }
+        var ov = COLOR_OVERRIDES[dateStr];
+        if (ov){ PLAYERS.forEach(function(pp){ if (ov[pp] && COLOR_IDS_EXTENDED.indexOf(ov[pp]) >= 0) map[pp] = ov[pp]; }); }
+        return map;
+      }
+    }
+  }
+  var ids2 = seededShuffleIds(COLOR_IDS_EXTENDED, dateStr + '#fallback');
+  var m2 = {};
+  PLAYERS.forEach(function(p, idx){ m2[p] = ids2[idx]; });
+  return m2;
+}
+function dailyAssignmentFor(dateStr){
+  var d = String(dateStr || '');
+  if (d < COLOR_POOL_FROM) return baseAssignmentFor(d);
+  var usedAll = {}, usedPrev = {};
+  PLAYERS.forEach(function(p){ usedAll[p] = {}; usedPrev[p] = {}; });
+  var cur = COLOR_HISTORY_FROM, result = null, guard = 0;
+  while (cur <= d && guard < 45){
+    guard++;
+    var m = (cur < COLOR_POOL_FROM) ? baseAssignmentFor(cur) : extendedAssignmentFor(cur, usedAll, usedPrev);
+    var newPrev = {};
+    PLAYERS.forEach(function(p){ usedAll[p][m[p]] = true; newPrev[p] = {}; newPrev[p][m[p]] = true; });
+    usedPrev = newPrev;
+    if (cur === d) result = m;
+    cur = nextDateStr(cur);
+  }
+  if (result) return result;
+  return extendedAssignmentFor(d, {}, {});
 }
 function ensureDailyColors(){
   if (typeof state === 'undefined' || !state || !state.users) return false;
@@ -471,7 +552,9 @@ var COLOR_DEFS = {
   yellow: { id:'yellow', name:'黃色', meaning:'光明與喜樂', hex:'#eab308', soft:'#fefce8' },
   orange: { id:'orange', name:'橙色', meaning:'盼望與溫暖', hex:'#f97316', soft:'#fff7ed' },
   green:  { id:'green',  name:'綠色', meaning:'生命與平安', hex:'#10b981', soft:'#ecfdf5' },
-  blue:   { id:'blue',   name:'藍色', meaning:'信實與寧靜', hex:'#3b82f6', soft:'#eff6ff' }
+  blue:   { id:'blue',   name:'藍色', meaning:'信實與寧靜', hex:'#3b82f6', soft:'#eff6ff' },
+  purple: { id:'purple', name:'紫色', meaning:'尊貴與榮耀', hex:'#a855f7', soft:'#faf5ff' },
+  pink:   { id:'pink',   name:'粉紅色', meaning:'慈愛與溫柔', hex:'#ec4899', soft:'#fdf2f8' }
 };
 
 var TIME_SLOTS = [
